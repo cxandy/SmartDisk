@@ -168,7 +168,8 @@ static void pack_frame(const uint8_t *map)
             uint16_t rgb = source[y * canvas_w + x];
             unsigned r = (rgb >> 11) & 31, g = (rgb >> 5) & 63, b = rgb & 31;
             unsigned luma = ((r << 3) * 77 + (g << 2) * 151 + (b << 3) * 28) >> 8;
-            if (luma < 128) continue;
+            /* Low threshold keeps antialiased CJK strokes on the 1-bit OLED. */
+            if (luma < 72) continue;
             int nx, ny;
             if (!ui_native_coordinate(config.rotation, config.mirror_x,
                                       config.mirror_y, x, y, &nx, &ny)) continue;
