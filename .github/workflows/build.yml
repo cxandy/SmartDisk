@@ -1,0 +1,56 @@
+﻿name: Build firmware
+
+on:
+  push:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build (ESP-IDF v5.5.1)
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.1
+          target: esp32s3
+          command: >
+            bash -lc "idf.py build &&
+            python -m esptool --chip esp32s3 merge_bin
+            -o build/smartdisk-single.bin
+            --flash_mode dio --flash_size 16MB --flash_freq 80m
+            0x0 build/bootloader/bootloader.bin
+            0x8000 build/partition_table/partition-table.bin
+            0xf000 build/ota_data_initial.bin
+            0x20000 build/wireless_tf_reader.bin"
+
+      - name: Checksums
+        run: |
+          cd build
+          sha256sum wireless_tf_reader.bin smartdisk-single.bin | tee SHA256SUMS.txt
+          {
+            echo "## Firmware"
+            echo ""
+            echo "| File | SHA256 | Size |"
+            echo "|---|---|---:|"
+            for f in smartdisk-single.bin wireless_tf_reader.bin; do
+              echo "| $f | \`$(sha256sum "$f" | cut -d' ' -f1)\` | $(stat -c%s "$f") |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smartdisk-firmware
+          path: |
+            build/smartdisk-single.bin
+            build/wireless_tf_reader.bin
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/ota_data_initial.bin
+            build/SHA256SUMS.txt
+            build/flasher_args.json
+          if-no-files-found: error
