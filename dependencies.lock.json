@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "component_manager": "disabled; project-local vendored components",
+  "idf": {
+    "version": "5.5.5",
+    "commit": "b774170ff46c393eeb5e495ea37936038d3f4f4f"
+  },
+  "tools": {
+    "xtensa_gcc": "esp-14.2.0_20260121 / GCC 14.2.0",
+    "cmake": "3.30.2",
+    "ninja": "1.12.1"
+  },
+  "tree_hash_algorithm": "SHA256 sorted case-sensitive POSIX paths + NUL + file digest; excludes build, build-*, .git, __pycache__, *.pyc (same as source package)",
+  "components": {
+    "esp_tinyusb": {
+      "version": "2.3.0",
+      "upstream_commit": "0a1e5fd0f7f9d3c58a0d4949b5d1bfbf23af8d96",
+      "upstream_archive": "espressif__esp_tinyusb-v2.3.0.zip",
+      "upstream_archive_sha256": "3fcd11e131248aa7ae59e64446518305c5075537861f2d78e0caa6ee7af232f9",
+      "local_patch": "READER_PATCH.md",
+      "vendored_tree": {
+        "files": 212,
+        "sha256": "7a527a524d4231a8fb2c7c9a4e3b882cbc7940014557c9fbaf5f47d805628696"
+      }
+    },
+    "tinyusb": {
+      "version": "0.19.0~3",
+      "upstream_commit": "ab4a1817907ed865b10a712b5e03e5e0a9902df5",
+      "upstream_archive": "espressif__tinyusb-v0.19.0_3.zip",
+      "upstream_archive_sha256": "c4ad274d0d2f4c358577925527596936120c12b51505f9cecd0c69d897be8306",
+      "local_patch": null,
+      "vendored_tree": {
+        "files": 2067,
+        "sha256": "14b4ca5a2c8591e35b21320030487cc61667bc004de5d5155d09467582645e19"
+      }
+    },
+    "lvgl": {
+      "version": "9.6.0",
+      "upstream_commit": "80ca777e37a2b176770726a02e07a6fb79ef0b39",
+      "upstream_url": "https://github.com/lvgl/lvgl/tree/v9.6.0",
+      "local_patch": "CMakeLists.txt, lv_conf.h, README.vendor.md",
+      "vendored_tree": {
+        "files": 1446,
+        "sha256": "47269d589478968dcef5d6e4a72b6c3e13e138e6fd4b3023ec79615b09593269"
+      }
+    },
+    "fatfs": {
+      "path": "components/fatfs",
+      "version": "ESP-IDF 5.5.5 + exFAT",
+      "vendored_tree": {
+        "files": 40,
+        "sha256": "96fb0790802dc5aed8d36651822e1f72987e106238cff2479bfacf8ac125f6f8"
+      }
+    },
+    "smb2_port": {
+      "path": "components/smb2_port",
+      "version": "ESP32 port",
+      "vendored_tree": {
+        "files": 2,
+        "sha256": "6c1a532f0c7516f45c2ac7501ba73480bc29016030f0597322c69adee26bf127"
+      }
+    },
+    "libsmb2": {
+      "path": "vendor/libsmb2",
+      "version": "727feaaa6d0f4fed1bae57745fbc2c5db9a30e64 + local patches",
+      "vendored_tree": {
+        "files": 378,
+        "sha256": "131bb595be74eee2f45330a8cf9056678c708dde6abda426852d44f19749498c"
+      }
+    }
+  }
+}

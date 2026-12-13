@@ -1,0 +1,10 @@
+﻿build/
+build-*/
+release/
+sdkconfig.old
+__pycache__/
+*.pyc
+*.log
+
+test-results/*private*
+**/__pycache__/

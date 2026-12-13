@@ -1,0 +1,617 @@
+--- a/tinyusb_msc.c
++++ b/tinyusb_msc.c
+@@ -22,6 +22,8 @@
+ #include "storage_spiflash.h"
+ #include "msc_storage.h"
+ #include "tinyusb_msc.h"
++#include "msc_owner_guard.h"
++#include "freertos/task.h"
+ 
+ #if (SOC_SDMMC_HOST_SUPPORTED)
+ #include "storage_sdmmc.h"
+@@ -39,17 +41,6 @@
+ 
+ #define TINYUSB_MSC_STORAGE_MAX_LUNS    2                               /*!< Maximum number of LUNs supported by TinyUSB MSC storage. Dafult value is 2 */
+ #define TINYUSB_DEFAULT_BASE_PATH       CONFIG_TINYUSB_MSC_MOUNT_PATH   /*!< Default base path for the filesystem, configured via menuconfig */
+-
+-/**
+- * @brief Structure representing a single write buffer for MSC operations.
+- */
+-typedef struct {
+-    uint8_t data_buffer[MSC_STORAGE_BUFFER_SIZE]; /*!< Buffer to store write data. The size is defined by MSC_STORAGE_BUFFER_SIZE. */
+-    uint8_t lun;                           /*!< Logical Unit Number (LUN) for the current write operation. */
+-    uint32_t lba;                          /*!< Logical Block Address for the current WRITE10 operation. */
+-    uint32_t offset;                       /*!< Offset within the specified LBA for the current write operation. */
+-    uint32_t bufsize;                      /*!< Number of bytes to be written in this operation. */
+-} msc_storage_buffer_t;
+ 
+ /**
+  * @brief Handle for TinyUSB MSC storage interface.
+@@ -72,8 +63,7 @@
+         BYTE format_flags;                      /*!< Flags for formatting the filesystem, can be 0 to use default settings. */
+     } fat_fs;
+     // Buffer for storage operations
+-    msc_storage_buffer_t storage_buffer;        /*!< Buffer for storing data during write operations. */
+-    uint32_t deffered_writes;                   /*!< Number of deferred writes pending in the buffer. */
++    msc_owner_guard_t owner_guard;            /* protected by msc_lock */
+     SemaphoreHandle_t mux_lock;                 /**< Mutex for storage operations */
+ } tinyusb_msc_storage_s;
+ 
+@@ -163,8 +153,9 @@
+  */
+ static inline bool _msc_storage_get_by_lun(uint8_t lun, msc_storage_obj_t **storage)
+ {
+-    if ((lun < TINYUSB_MSC_STORAGE_MAX_LUNS) &&
+-            (p_msc_driver->dynamic.storage[lun] != NULL)) {
++    if (p_msc_driver && (lun < TINYUSB_MSC_STORAGE_MAX_LUNS) &&
++            (p_msc_driver->dynamic.storage[lun] != NULL) &&
++            !p_msc_driver->dynamic.storage[lun]->owner_guard.retiring) {
+         *storage = p_msc_driver->dynamic.storage[lun];
+         return true;
+     }
+@@ -242,20 +233,21 @@
+ static inline esp_err_t msc_storage_read_sector(uint8_t lun, uint32_t lba, uint32_t offset, size_t size, void *dest)
+ {
+     msc_storage_obj_t *storage = NULL;
+-    esp_err_t ret;
+-
+     MSC_ENTER_CRITICAL();
+     bool found = _msc_storage_get_by_lun(lun, &storage);
+-    MSC_EXIT_CRITICAL();
+-
+-    if (!found || storage == NULL) {
+-        ESP_LOGE(TAG, "Storage not found for LUN %d", lun);
+-        return ESP_ERR_NOT_FOUND;
+-    }
+-    // Otherwise, take the lock and proceed with the read
++    bool admitted = found && msc_guard_acquire(&storage->owner_guard,
++                         storage->mount_point == TINYUSB_MSC_STORAGE_MOUNT_USB);
++    MSC_EXIT_CRITICAL();
++    if (!admitted) return ESP_ERR_INVALID_STATE;
+     xSemaphoreTake(storage->mux_lock, portMAX_DELAY);
+-    ret = storage->medium->read(lba, offset, size, dest);
++    esp_err_t ret = storage->medium->read(lba, offset, size, dest);
+     xSemaphoreGive(storage->mux_lock);
++    if (ret != ESP_OK) {
++        MSC_ENTER_CRITICAL(); storage->owner_guard.failed = true;
++        msc_guard_close(&storage->owner_guard); MSC_EXIT_CRITICAL();
++        tinyusb_event_cb(storage, TINYUSB_MSC_EVENT_IO_ERROR);
++    }
++    MSC_ENTER_CRITICAL(); msc_guard_release(&storage->owner_guard); MSC_EXIT_CRITICAL();
+     return ret;
+ }
+ 
+@@ -274,115 +266,30 @@
+  *  - ESP_OK: Write operation successful
+  *  - ESP_ERR_NOT_FOUND: Storage not found for the specified LUN
+  */
+-static inline esp_err_t msc_storage_write_sector(uint8_t lun, uint32_t lba, uint32_t offset, size_t size, const void *src)
++
++
++/* Synchronous write: success is returned only after the card driver completes.
++ * Never acknowledge a copied-but-unwritten buffer as successfully written. */
++static esp_err_t msc_storage_write_sector(uint8_t lun, uint32_t lba, uint32_t offset,
++                                        size_t size, const void *src)
+ {
+     msc_storage_obj_t *storage = NULL;
+-    esp_err_t ret;
+-
+     MSC_ENTER_CRITICAL();
+     bool found = _msc_storage_get_by_lun(lun, &storage);
+-    MSC_EXIT_CRITICAL();
+-
+-    if (!found || storage == NULL) {
+-        ESP_LOGE(TAG, "Storage not found for LUN %d", lun);
+-        return ESP_ERR_NOT_FOUND;
+-    }
+-    // Otherwise, take the lock and proceed with the write
++    bool admitted = found && msc_guard_acquire(&storage->owner_guard,
++                         storage->mount_point == TINYUSB_MSC_STORAGE_MOUNT_USB);
++    MSC_EXIT_CRITICAL();
++    if (!admitted) return ESP_ERR_INVALID_STATE;
+     xSemaphoreTake(storage->mux_lock, portMAX_DELAY);
+-    ret = storage->medium->write(lba, offset, size, src);
++    esp_err_t err = storage->medium->write(lba, offset, size, src);
+     xSemaphoreGive(storage->mux_lock);
+-    return ret;
+-}
+-
+-/**
+- * @brief Handles deferred USB MSC write operations.
+- *
+- * This function is invoked via TinyUSB's deferred execution mechanism to perform
+- * write operations to the underlying storage. It writes data from the
+- * `storage_buffer` stored within the `s_storage_handle`.
+- *
+- * @param param Pointer to the storage object containing the write parameters.
+- */
+-static void tusb_write_func(void *param)
+-{
+-    assert(param); // Ensure storage is not NULL
+-    msc_storage_obj_t *storage = (msc_storage_obj_t *)param;
+-
+-    esp_err_t err = msc_storage_write_sector(
+-                        storage->storage_buffer.lun,
+-                        storage->storage_buffer.lba,
+-                        storage->storage_buffer.offset,
+-                        storage->storage_buffer.bufsize,
+-                        (const void *)storage->storage_buffer.data_buffer
+-                    );
+-
+-    // Decrement the deferred writes counter
+-    MSC_ENTER_CRITICAL();
+-    assert(storage->deffered_writes > 0); // Ensure there are deferred writes pending
+-    storage->deffered_writes--;
+-    MSC_EXIT_CRITICAL();
+-
+     if (err != ESP_OK) {
+-        ESP_LOGE(TAG, "Write failed, error=0x%x", err);
+-    }
+-}
+-
+-/**
+- * @brief Write a sector to the storage medium using deferred execution.
+- *
+- * This function copies the data to be written into an internal buffer and
+- * defers the actual write operation to be executed in the TinyUSB task context.
+- *
+- * @param[in] lun The logical unit number (LUN) to write to.
+- * @param[in] lba Logical Block Address of the sector to write to.
+- * @param[in] offset Offset within the sector to write to.
+- * @param[in] size Number of bytes to write.
+- * @param[in] src Pointer to the source buffer containing the data to write.
+- *
+- * @return
+- * - ESP_OK: Write operation successfully deferred
+- * - ESP_ERR_NOT_FOUND: Storage not found for the specified LUN
+- * - ESP_ERR_INVALID_SIZE: Address calculation overflow for SPI Flash storage medium
+- */
+-static inline esp_err_t msc_storage_write_sector_deferred(uint8_t lun, uint32_t lba, uint32_t offset, size_t size, const void *src)
+-{
+-    msc_storage_obj_t *storage = NULL;
+-
+-    MSC_ENTER_CRITICAL();
+-    bool found = _msc_storage_get_by_lun(lun, &storage);
+-    MSC_EXIT_CRITICAL();
+-
+-    if (!found || storage == NULL) {
+-        ESP_LOGE(TAG, "LUN %d is not mapped to any storage", lun);
+-        return ESP_ERR_NOT_FOUND;
+-    }
+-
+-    // As we defer the write operation to the TinyUSB task, we need to ensure that
+-    // the address does not overflow for SPI Flash storage medium
+-    if (storage->medium->type == STORAGE_MEDIUM_TYPE_SPIFLASH) {
+-        size_t addr = 0; // Address of the data to be read, relative to the beginning of the partition.
+-        size_t temp = 0;
+-        size_t sector_size = storage->sector_size;
+-        ESP_RETURN_ON_FALSE(!__builtin_umul_overflow(lba, sector_size, &temp), ESP_ERR_INVALID_SIZE, TAG, "overflow lba %lu sector_size %u", lba, sector_size);
+-        ESP_RETURN_ON_FALSE(!__builtin_uadd_overflow(temp, offset, &addr), ESP_ERR_INVALID_SIZE, TAG, "overflow addr %u offset %lu", temp, offset);
+-    }
+-
+-    // Copy data to the buffer
+-    memcpy((void *)storage->storage_buffer.data_buffer, src, size);
+-    storage->storage_buffer.lun = lun;
+-    storage->storage_buffer.lba = lba;
+-    storage->storage_buffer.offset = offset;
+-    storage->storage_buffer.bufsize = size;
+-
+-    // Increment the deferred writes counter
+-    MSC_ENTER_CRITICAL();
+-    storage->deffered_writes++;
+-    MSC_EXIT_CRITICAL();
+-
+-    // Defer execution of the write to the TinyUSB task
+-    usbd_defer_func(tusb_write_func, (void *)storage, false);
+-
+-    return ESP_OK;
++        MSC_ENTER_CRITICAL(); storage->owner_guard.failed = true;
++        msc_guard_close(&storage->owner_guard); MSC_EXIT_CRITICAL();
++        tinyusb_event_cb(storage, TINYUSB_MSC_EVENT_IO_ERROR);
++    }
++    MSC_ENTER_CRITICAL(); msc_guard_release(&storage->owner_guard); MSC_EXIT_CRITICAL();
++    return err;
+ }
+ 
+ static esp_err_t vfs_fat_format(BYTE format_flags)
+@@ -465,6 +372,7 @@
+         return ESP_OK;
+     }
+ 
++    ESP_RETURN_ON_ERROR(tinyusb_msc_wait_host_idle((tinyusb_msc_storage_handle_t)storage, 5000), TAG, "Host I/O busy");
+     tinyusb_event_cb(storage, TINYUSB_MSC_EVENT_MOUNT_START);
+ 
+     // Get the vacant driver number
+@@ -499,18 +407,14 @@
+ #else
+     ret = esp_vfs_fat_register(base_path, drv, max_files, &fs);
+ #endif // ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
+-    if (ret == ESP_ERR_INVALID_STATE) {
+-        ESP_LOGD(TAG, "VFS FAT already registered");
+-    } else if (ret != ESP_OK) {
++    if (ret != ESP_OK) {
+         xSemaphoreGive(storage->mux_lock);
+         ESP_LOGE(TAG, "VFS FAT register failed, %s", esp_err_to_name(ret));
+         tinyusb_event_cb(storage, TINYUSB_MSC_EVENT_MOUNT_FAILED);
+         goto exit;
+     }
+ 
+-    // Registering the FATFS object was done successfully; change the mount point.
+-    // All subsequent errors depend on the filesystem.
+-    storage->mount_point = TINYUSB_MSC_STORAGE_MOUNT_APP;
++    /* Commit ownership only after FAT really mounted. */
+ 
+     ret = vfs_fat_mount(drv, fs, true);
+     if (ret == ESP_ERR_NOT_FOUND) {
+@@ -519,7 +423,7 @@
+             xSemaphoreGive(storage->mux_lock);
+             ESP_LOGE(TAG, "Mount failed and do not format is set");
+             tinyusb_event_cb(storage, TINYUSB_MSC_EVENT_FORMAT_REQUIRED);
+-            ret = ESP_OK;
++            ret = ESP_ERR_NOT_SUPPORTED;
+             goto exit;
+         }
+         ESP_LOGW(TAG, "Mount failed, trying to format the drive");
+@@ -532,6 +436,9 @@
+         goto fail;
+     }
+ 
++    MSC_ENTER_CRITICAL();
++    storage->mount_point = TINYUSB_MSC_STORAGE_MOUNT_APP;
++    MSC_EXIT_CRITICAL();
+     xSemaphoreGive(storage->mux_lock);
+     tinyusb_event_cb(storage, TINYUSB_MSC_EVENT_MOUNT_COMPLETE);
+     return ESP_OK;
+@@ -583,7 +490,9 @@
+         return ret;
+     }
+ 
++    MSC_ENTER_CRITICAL();
+     storage->mount_point = TINYUSB_MSC_STORAGE_MOUNT_USB;
++    MSC_EXIT_CRITICAL();
+     xSemaphoreGive(storage->mux_lock);
+ 
+     tinyusb_event_cb(storage, TINYUSB_MSC_EVENT_MOUNT_COMPLETE);
+@@ -636,7 +545,7 @@
+     storage_obj->mux_lock = mux_lock;
+     storage_obj->medium = medium;
+     storage_obj->mount_point = TINYUSB_MSC_STORAGE_MOUNT_USB; // Default mount point is USB host
+-    storage_obj->deffered_writes = 0;
++    storage_obj->owner_guard = (msc_owner_guard_t){0};
+     // In case the user does not set mount_config.max_files
+     // and for backward compatibility with versions <1.4.2
+     // max_files is set to 2
+@@ -891,6 +800,9 @@
+     return ESP_OK;
+ 
+ map_err:
++    MSC_ENTER_CRITICAL();
++    _msc_storage_unmap_from_lun(storage);
++    MSC_EXIT_CRITICAL();
+     msc_storage_delete(storage);
+ storage_err:
+     medium->close();
+@@ -971,6 +883,9 @@
+     return ESP_OK;
+ 
+ map_err:
++    MSC_ENTER_CRITICAL();
++    _msc_storage_unmap_from_lun(storage);
++    MSC_EXIT_CRITICAL();
+     msc_storage_delete(storage);
+ storage_err:
+     medium->close();
+@@ -992,17 +907,22 @@
+     MSC_ENTER_CRITICAL();
+     MSC_CHECK_ON_CRITICAL(p_msc_driver != NULL, ESP_ERR_INVALID_STATE);
+     MSC_CHECK_ON_CRITICAL(p_msc_driver->dynamic.lun_count > 0, ESP_ERR_INVALID_STATE);
+-    MSC_CHECK_ON_CRITICAL(storage->deffered_writes == 0, ESP_ERR_INVALID_STATE);
++    MSC_CHECK_ON_CRITICAL(msc_guard_retire(&storage->owner_guard), ESP_ERR_INVALID_STATE);
+     MSC_EXIT_CRITICAL();
+ 
+     if (storage->mount_point == TINYUSB_MSC_STORAGE_MOUNT_APP) {
+         // Unmount the storage if it is mounted to application
+-        ESP_ERROR_CHECK(msc_storage_unmount(storage));
++        esp_err_t err = msc_storage_unmount(storage);
++        if (err != ESP_OK) {
++            MSC_ENTER_CRITICAL(); storage->owner_guard.retiring = false; MSC_EXIT_CRITICAL();
++            return err;
++        }
+     }
+ 
+     // Unmap the storage from the MSC Lun
+     MSC_ENTER_CRITICAL();
+     if (!_msc_storage_unmap_from_lun(storage)) {
++        storage->owner_guard.retiring = false;
+         MSC_EXIT_CRITICAL();
+         ESP_LOGE(TAG, "Storage not found in any LUN");
+         return ESP_ERR_NOT_FOUND;
+@@ -1052,25 +972,41 @@
+ esp_err_t tinyusb_msc_set_storage_mount_point(tinyusb_msc_storage_handle_t handle,
+                                               tinyusb_msc_mount_point_t mount_point)
+ {
+-    ESP_RETURN_ON_FALSE(p_msc_driver != NULL, ESP_ERR_INVALID_STATE, TAG, "MSC driver is not initialized");
+-
++    if (!handle || !p_msc_driver) return ESP_ERR_INVALID_STATE;
+     msc_storage_obj_t *storage = (msc_storage_obj_t *)handle;
+-
+-    if (storage->mount_point == mount_point) {
+-        // If the storage is already mounted to the requested mount point, do nothing
+-        return ESP_OK;
+-    }
+-
+-    if (mount_point == TINYUSB_MSC_STORAGE_MOUNT_APP) {
+-        // If the storage is mounted to application, mount it
+-        msc_storage_mount(storage);
+-    } else {
+-        // If the storage is mounted to USB host, unmount it
+-        msc_storage_unmount(storage);
+-    }
+-    storage->mount_point = mount_point;
+-
+-    return ESP_OK;
++    if (mount_point == TINYUSB_MSC_STORAGE_MOUNT_APP) return msc_storage_mount(storage);
++    if (mount_point == TINYUSB_MSC_STORAGE_MOUNT_USB) return msc_storage_unmount(storage);
++    return ESP_ERR_INVALID_ARG;
++}
++
++esp_err_t tinyusb_msc_set_host_access(tinyusb_msc_storage_handle_t handle, bool enabled)
++{
++    if (!handle || !p_msc_driver) return ESP_ERR_INVALID_STATE;
++    msc_storage_obj_t *storage = (msc_storage_obj_t *)handle;
++    MSC_ENTER_CRITICAL();
++    bool ok = true;
++    if (enabled) ok = msc_guard_open(&storage->owner_guard,
++                           storage->mount_point == TINYUSB_MSC_STORAGE_MOUNT_USB);
++    else msc_guard_close(&storage->owner_guard);
++    MSC_EXIT_CRITICAL();
++    return ok ? ESP_OK : ESP_ERR_INVALID_STATE;
++}
++
++esp_err_t tinyusb_msc_wait_host_idle(tinyusb_msc_storage_handle_t handle, uint32_t timeout_ms)
++{
++    if (!handle || !p_msc_driver) return ESP_ERR_INVALID_STATE;
++    msc_storage_obj_t *storage = (msc_storage_obj_t *)handle;
++    TickType_t start = xTaskGetTickCount();
++    do {
++        MSC_ENTER_CRITICAL();
++        bool closed = !storage->owner_guard.enabled;
++        bool idle = storage->owner_guard.inflight == 0;
++        MSC_EXIT_CRITICAL();
++        if (!closed) return ESP_ERR_INVALID_STATE;
++        if (idle) return ESP_OK;
++        vTaskDelay(1);
++    } while ((xTaskGetTickCount() - start) < pdMS_TO_TICKS(timeout_ms));
++    return ESP_ERR_TIMEOUT;
+ }
+ 
+ esp_err_t tinyusb_msc_config_storage_fat_fs(tinyusb_msc_storage_handle_t handle,
+@@ -1204,18 +1140,13 @@
+ bool tud_msc_test_unit_ready_cb(uint8_t lun)
+ {
+     msc_storage_obj_t *storage = NULL;
+-
+     MSC_ENTER_CRITICAL();
+     bool found = _msc_storage_get_by_lun(lun, &storage);
+-    MSC_EXIT_CRITICAL();
+-
+-    if (found && (storage != NULL) && (storage->mount_point == TINYUSB_MSC_STORAGE_MOUNT_USB)) {
+-        // Storage media is ready for access by USB host
+-        return true;
+-    }
+-    // Storage media is not ready for access by USB host
+-    tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, SCSI_CODE_ASC_MEDIUM_NOT_PRESENT, SCSI_CODE_ASCQ);
+-    return false;
++    bool ready = found && storage->owner_guard.enabled && !storage->owner_guard.failed &&
++                 storage->mount_point == TINYUSB_MSC_STORAGE_MOUNT_USB;
++    MSC_EXIT_CRITICAL();
++    if (!ready) tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, SCSI_CODE_ASC_MEDIUM_NOT_PRESENT, SCSI_CODE_ASCQ);
++    return ready;
+ }
+ 
+ // Invoked when received SCSI_CMD_READ_CAPACITY_10 and SCSI_CMD_READ_FORMAT_CAPACITY to determine the disk size
+@@ -1223,22 +1154,13 @@
+ void tud_msc_capacity_cb(uint8_t lun, uint32_t *block_count, uint16_t *block_size)
+ {
+     msc_storage_obj_t *storage = NULL;
+-
+-    uint32_t capacity = 0;
+-    uint32_t sec_size = 0;
+-
+     MSC_ENTER_CRITICAL();
+     bool found = _msc_storage_get_by_lun(lun, &storage);
+-    MSC_EXIT_CRITICAL();
+-
+-    if (found && storage != NULL) {
+-        // Do not verify the error, if the storage is not initialized
+-        tinyusb_msc_get_storage_capacity((tinyusb_msc_storage_handle_t) storage, &capacity);
+-        tinyusb_msc_get_storage_sector_size((tinyusb_msc_storage_handle_t) storage, &sec_size);
+-    }
+-
+-    *block_count = capacity;
+-    *block_size  = (uint16_t)sec_size;
++    bool available = found && storage->owner_guard.enabled && !storage->owner_guard.failed &&
++                     storage->mount_point == TINYUSB_MSC_STORAGE_MOUNT_USB;
++    *block_count = available ? storage->sector_count : 0;
++    *block_size = available ? storage->sector_size : 512;
++    MSC_EXIT_CRITICAL();
+ }
+ 
+ // Invoked when received Start Stop Unit command
+@@ -1246,12 +1168,23 @@
+ // - Start = 1 : active mode, if load_eject = 1 : load disk storage
+ bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, bool load_eject)
+ {
+-    (void) lun;
+-    (void) power_condition;
+-
+-    if (load_eject && !start) {
+-        // Eject media from the storage
+-        msc_storage_mount_to_app();
++    (void)power_condition;
++    if (!load_eject || start) return true; /* Host cannot reclaim APP ownership. */
++    msc_storage_obj_t *storage = NULL;
++    MSC_ENTER_CRITICAL();
++    bool found = _msc_storage_get_by_lun(lun, &storage);
++    /* A clean eject during an application gate-close still counts as host consent. */
++    bool active = found && storage->mount_point == TINYUSB_MSC_STORAGE_MOUNT_USB;
++    bool ok = !active || msc_guard_eject(&storage->owner_guard);
++    if (active && ok) storage->owner_guard.inflight++; /* pin callback lifetime */
++    MSC_EXIT_CRITICAL();
++    if (!ok) {
++        tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x01);
++        return false; /* Never acknowledge safe eject while a write is pending. */
++    }
++    if (active) {
++        tinyusb_event_cb(storage, TINYUSB_MSC_EVENT_EJECT_REQUEST);
++        MSC_ENTER_CRITICAL(); msc_guard_release(&storage->owner_guard); MSC_EXIT_CRITICAL();
+     }
+     return true;
+ }
+@@ -1264,7 +1197,8 @@
+     esp_err_t err = msc_storage_read_sector(lun, lba, offset, bufsize, buffer);
+     if (err != ESP_OK) {
+         ESP_LOGE(TAG, "READ(10) command failed, %s", esp_err_to_name(err));
+-        tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, SCSI_CODE_ASC_INVALID_COMMAND_OPERATION_CODE, SCSI_CODE_ASCQ);
++        tud_msc_set_sense(lun, err == ESP_ERR_INVALID_STATE ? SCSI_SENSE_NOT_READY : SCSI_SENSE_MEDIUM_ERROR,
++                          err == ESP_ERR_INVALID_STATE ? SCSI_CODE_ASC_MEDIUM_NOT_PRESENT : 0x11, 0);
+         return -1; // Indicate an error occurred
+     }
+     return bufsize;
+@@ -1275,22 +1209,18 @@
+ // - Application write data from buffer to address contents (up to bufsize) and return number of written byte.
+ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *buffer, uint32_t bufsize)
+ {
+-    // There is no way to return the error from the deferred function, so we need to check everything here
+     if (bufsize > MSC_STORAGE_BUFFER_SIZE) {
+-        ESP_LOGE(TAG, "Buffer size %"PRIu32" exceeds maximum allowed size %d", bufsize, MSC_STORAGE_BUFFER_SIZE);
+-        goto error;
+-    }
+-    esp_err_t err = msc_storage_write_sector_deferred(lun, lba, offset, bufsize, buffer);
++        tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x24, 0);
++        return -1;
++    }
++    esp_err_t err = msc_storage_write_sector(lun, lba, offset, bufsize, buffer);
+     if (err != ESP_OK) {
+-        ESP_LOGE(TAG, "WRITE(10) command failed, %s", esp_err_to_name(err));
+-        goto error;
+-    }
+-    // Return the number of bytes accepted
+-    return bufsize;
+-
+-error:
+-    tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, SCSI_CODE_ASC_INVALID_COMMAND_OPERATION_CODE, SCSI_CODE_ASCQ);
+-    return -1; // Indicate an error occurred
++        tud_msc_set_sense(lun, err == ESP_ERR_INVALID_STATE ? SCSI_SENSE_NOT_READY : SCSI_SENSE_MEDIUM_ERROR,
++                          err == ESP_ERR_INVALID_STATE ? SCSI_CODE_ASC_MEDIUM_NOT_PRESENT : 0x0C, 0);
++        ESP_LOGE(TAG, "WRITE(10) failed: %s", esp_err_to_name(err));
++        return -1;
++    }
++    return (int32_t)bufsize;
+ }
+ 
+ /**
+@@ -1314,6 +1244,18 @@
+     int32_t ret;
+ 
+     switch (scsi_cmd[0]) {
++    case 0x35: { /* SYNCHRONIZE CACHE(10) */
++        msc_storage_obj_t *storage = NULL;
++        MSC_ENTER_CRITICAL();
++        bool found = _msc_storage_get_by_lun(lun, &storage);
++        bool clean = found && !storage->owner_guard.failed && storage->owner_guard.inflight == 0;
++        MSC_EXIT_CRITICAL();
++        if (!clean) {
++            tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x01);
++            return -1;
++        }
++        return 0;
++    }
+     case SCSI_CMD_PREVENT_ALLOW_MEDIUM_REMOVAL:
+         /* SCSI_CMD_PREVENT_ALLOW_MEDIUM_REMOVAL is the Prevent/Allow Medium Removal
+         command (1Eh) that requests the library to enable or disable user access to
+--- a/storage_sdmmc.c
++++ b/storage_sdmmc.c
+@@ -60,6 +60,7 @@
+ {
+     assert(_scard);
+     uint32_t sector_size = storage_sdmmc_get_sector_size();
++    if (offset || size % sector_size || lba >= _scard->csd.capacity || size / sector_size > _scard->csd.capacity - lba) return ESP_ERR_INVALID_SIZE;
+     return sdmmc_read_sectors(_scard, dest, lba, size / sector_size);
+ }
+ 
+@@ -67,6 +68,7 @@
+ {
+     assert(_scard);
+     uint32_t sector_size = storage_sdmmc_get_sector_size();
++    if (offset || size % sector_size || lba >= _scard->csd.capacity || size / sector_size > _scard->csd.capacity - lba) return ESP_ERR_INVALID_SIZE;
+     return sdmmc_write_sectors(_scard, src, lba, size / sector_size);
+ }
+ 
+--- a/include/tinyusb_msc.h
++++ b/include/tinyusb_msc.h
+@@ -40,6 +40,8 @@
+     TINYUSB_MSC_EVENT_MOUNT_COMPLETE,         /*!< Mount or unmount operation completed successfully. */
+     TINYUSB_MSC_EVENT_MOUNT_FAILED,           /*!< Mount or unmount operation failed. */
+     TINYUSB_MSC_EVENT_FORMAT_REQUIRED,        /*!< Formatting is required before the filesystem can be mounted. */
++    TINYUSB_MSC_EVENT_EJECT_REQUEST,          /*!< Local patch: gate closed, host safely ejected. */
++    TINYUSB_MSC_EVENT_IO_ERROR,               /*!< Local patch: media error; host gate closed. */
+     TINYUSB_MSC_EVENT_FORMAT_FAILED,          /*!< Formatting failed. */
+ } tinyusb_msc_event_id_t;
+ 
+@@ -177,7 +179,7 @@
+  * @return
+  *      - ESP_OK on success
+  *      - ESP_ERR_INVALID_ARG if `handle` is NULL
+- *      - ESP_ERR_INVALID_STATE if the driver is not installed, no storage exists, or deferred writes are pending
++ *      - ESP_ERR_INVALID_STATE if the driver is not installed, no storage exists, or host I/O is pending
+  *      - ESP_ERR_NOT_FOUND if the storage is not mapped to any LUN
+  */
+ esp_err_t tinyusb_msc_delete_storage(tinyusb_msc_storage_handle_t handle);
+@@ -232,8 +234,7 @@
+  * This function requests switching storage ownership between the application
+  * and the USB host.
+  *
+- * @note This function does not propagate failures from the internal
+- *       mount/unmount helpers to the caller.
++ * @note Local patch: mount/unmount failures propagate to the caller.
+  *
+  * @param[in] handle Storage handle returned by a storage creation function.
+  * @param[in] mount_point Requested mount point.
+@@ -244,6 +245,10 @@
+  */
+ esp_err_t tinyusb_msc_set_storage_mount_point(tinyusb_msc_storage_handle_t handle,
+                                               tinyusb_msc_mount_point_t mount_point);
++
++/* Local patch APIs. Only the reader storage worker changes ownership. */
++esp_err_t tinyusb_msc_set_host_access(tinyusb_msc_storage_handle_t handle, bool enabled);
++esp_err_t tinyusb_msc_wait_host_idle(tinyusb_msc_storage_handle_t handle, uint32_t timeout_ms);
+ 
+ // ------------------------------------ Getters ------------------------------------
+ 
+--- /dev/null
++++ b/include_private/msc_owner_guard.h
+@@ -0,0 +1,23 @@
++/* Local reader patch: invoke all operations under the MSC critical section. */
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++typedef struct { bool enabled, failed, retiring; uint32_t inflight; } msc_owner_guard_t;
++static inline bool msc_guard_acquire(msc_owner_guard_t *g, bool usb_owner) {
++    if (!g->enabled || g->failed || g->retiring || !usb_owner) return false;
++    ++g->inflight; return true;
++}
++static inline void msc_guard_release(msc_owner_guard_t *g) { if (g->inflight) --g->inflight; }
++static inline void msc_guard_close(msc_owner_guard_t *g) { g->enabled = false; }
++static inline bool msc_guard_open(msc_owner_guard_t *g, bool usb_owner) {
++    if (g->inflight || g->failed || g->retiring || !usb_owner) return false;
++    g->enabled = true; return true;
++}
++static inline bool msc_guard_eject(msc_owner_guard_t *g) {
++    if (g->inflight || g->failed || g->retiring) return false;
++    g->enabled = false; return true;
++}
++static inline bool msc_guard_retire(msc_owner_guard_t *g) {
++    if (g->enabled || g->inflight || g->retiring) return false;
++    g->retiring = true; return true;
++}

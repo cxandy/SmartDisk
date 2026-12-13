@@ -1,0 +1,48 @@
+{
+  "revision": "2026-12-12",
+  "source": "User-supplied TF card pin table (2026-12-12) plus a same-day decision to move the two colliding LCD nets to conflict-free GPIOs.",
+  "base_netlist": "Netlist_PCB1_2026-10-22.enet",
+  "applies_after": "pin-revision-2026-10-29.json",
+  "gpio_changes": {
+    "SD_CLK": {
+      "from": 13,
+      "to": 43
+    },
+    "SD_CMD": {
+      "from": 12,
+      "to": 38
+    },
+    "SD_D0": {
+      "from": 14,
+      "to": 12
+    },
+    "SD_D1": {
+      "from": 21,
+      "to": 13
+    },
+    "SD_D2": {
+      "from": 10,
+      "to": 14
+    },
+    "SD_D3": {
+      "from": 11,
+      "to": 47
+    },
+    "LCD_MOSI": {
+      "from": 47,
+      "to": 21
+    },
+    "LCD_BL": {
+      "from": 38,
+      "to": 11
+    }
+  },
+  "constraints": [
+    "Rewire the TF socket to CLK=43, CMD=38, D0=12, D1=13, D2=14, D3=47; keep 4-bit SDMMC.",
+    "Move the complete LCD MOSI network from GPIO47 to GPIO21, and the backlight network R14/Q1/R15 from GPIO38 to GPIO11.",
+    "GPIO43 is UART0 TXD: the application console must stay disabled (CONFIG_ESP_CONSOLE_NONE) and bootloader logging off, or UART output and the SD clock share one pin. The ROM banner still pulses IO43 at reset before the card is initialised.",
+    "Remove the old SD pull-ups from GPIO21, GPIO10 and GPIO11 before those nets are reused; the driver enables internal pull-ups on CMD and DAT.",
+    "GPIO46 must remain low or unconnected at reset for ROM download; never leave the old external pull-up attached.",
+    "GPIO3 remains a JTAG-source strap with its 10k pull-up; GPIO0 remains the BOOT / centre key."
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "revision": "2026-10-29",
+  "source": "User-confirmed wiring and revised schematic screenshots dated 2026-10-29; revised machine-readable netlist not yet supplied.",
+  "base_netlist": "Netlist_PCB1_2026-10-22.enet",
+  "gpio_changes": {
+    "LCD_RST": {
+      "from": 46,
+      "to": 3
+    },
+    "MODE_KEY": {
+      "from": 3,
+      "to": 18
+    }
+  },
+  "constraints": [
+    "Move the complete LCD_RST network including R13 to GPIO3; disconnect it from GPIO46.",
+    "Move the complete MODE_KEY network including SW3, R16 and C12 to GPIO18; disconnect it from GPIO3.",
+    "GPIO46 must remain low or unconnected at reset for ROM download; never leave the old external pull-up attached.",
+    "GPIO3 remains a JTAG-source strap. Keep its 10k pull-up; no eFuse changes are required.",
+    "GPIO0 remains the BOOT / centre key. Hold BOOT during power-on for ROM download."
+  ],
+  "schematic_images": {
+    "schematic-power-usb.png": "d2930c6b826baa72ec11539211c42f5c6d15ce2afef27fdcd25c8afae1d5a31c",
+    "schematic-tf-display.png": "ff2fe11db8697745f0b9f8a2c96f26bbd4cb3d022e0d5e6bb57a762447ddc43c"
+  }
+}

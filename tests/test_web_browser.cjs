@@ -1,0 +1,80 @@
+const fs=require('node:fs'),path=require('node:path');
+const {chromium}=require(process.env.READER_PLAYWRIGHT || 'playwright');
+let browser;
+(async()=>{
+ browser=await chromium.launch({channel:'msedge',headless:true});const page=await browser.newPage({viewport:{width:1100,height:850}});
+ const requests=[];
+ const display={rotation:0,brightness:50,mirror_x:false,mirror_y:false,invert:false,calibrated:true};
+ const status={mode:'wifi',card_present:true,fs_mounted:false,filesystem:'exFAT',capacity:34359738368,free:8589934592,sta_connected:false,ap_active:true,ap_ssid:'TFReader-DEMO',ap_ip:'192.168.4.1',ap_clients:2,rssi_dbm:-50,uptime:3600,version:'dev',smb_share:'TFTEST',smb_directory:'/smb-test',smb_enabled:true,smb_ready:true,display_level:50,display_contrast:128,display_ready:true,display_on:true,display_error:0};
+ await page.route('http://reader.test/**',async route=>{const req=route.request(),url=new URL(req.url());let data={ok:true,message:"操作成功"};if(req.method()==='POST')requests.push({path:url.pathname,body:req.postDataJSON()});
+ if(url.pathname==='/'){await route.fulfill({contentType:'text/html',body:fs.readFileSync('web/index.html','utf8')});return;}
+ if(req.method()==='POST'&&url.pathname==='/api/brightness'){const b=req.postDataJSON();status.display_level=display.brightness=b.brightness;status.display_contrast=Math.round(255*b.brightness/100);}
+ if(req.method()==='POST'&&url.pathname==='/api/smb')status.smb_ready=status.smb_enabled=req.postDataJSON().enabled;
+ if(url.pathname==='/api/login')data={csrf:'fixture'};
+ if(url.pathname==='/api/session')data={csrf:'fixture'};
+ if(url.pathname==='/api/config')data={wifi_ssid:'',display,smb:{share_name:status.smb_share,directory:status.smb_directory}};
+ if(url.pathname==='/api/status')data=status;
+ if(url.pathname==='/api/files'){
+ const folder=url.searchParams.get('path')||'/';
+ const offset=Number(url.searchParams.get('offset')||0);
+ data={path:folder,entries:folder==='/'?(offset===0?[{name:'note.txt',directory:false}]:[{name:'资料',directory:true}]):folder==='/资料'?[{name:'照片',directory:true}]:[],next_offset:folder==='/'&&offset===0?100:-1};
+ }
+ if(req.method()==='POST'&&url.pathname==='/api/smb/config'){
+  const b=req.postDataJSON();status.smb_share=b.share_name;status.smb_directory=b.directory;data={ok:true,message:'共享配置已保存'};
+ }
+ await route.fulfill({contentType:'application/json',body:JSON.stringify(data)});});
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
+ await page.goto('http://reader.test');await page.locator('#app').waitFor({state:'visible'});
+ await page.locator('#tab-smb').click();await page.locator('#panel-smb').waitFor({state:'visible'});
+ if(!await page.locator('#panel-home').isHidden())throw Error('Tab isolation failed');
+ await page.locator('#smb-browse').click();await page.locator('#smb-directory-picker').waitFor({state:'visible'});
+ await page.locator('#smb-more-directories').click();
+ await page.locator('#smb-directory-list button').filter({hasText:'资料'}).click();
+ await page.screenshot({path:'docs/screenshots/web-smb-picker-current.png',fullPage:true});
+ await page.locator('#smb-directory-list button').filter({hasText:'照片'}).click();
+ await page.locator('#smb-use-directory').click();
+ if(await page.locator('#smb-directory').inputValue()!=='/资料/照片')throw Error('Nested folder selection failed');
+ if(requests.some(r=>r.path==='/api/smb/config'))throw Error('Directory button submitted form unexpectedly');
+ await page.locator('#smb-share-name').fill('Photos_2026');
+ if(!(await page.locator('#smb-address').inputValue()).endsWith('Photos_2026'))throw Error('UNC preview not updated');
+ await page.locator('#smb-save-config').click();await page.waitForFunction(()=>document.getElementById('smb-current-location').textContent.includes('Photos_2026'));
+ const config=requests.find(r=>r.path==='/api/smb/config');
+ if(!config||config.body.directory!=='/资料/照片'||config.body.share_name!=='Photos_2026')throw Error('Share configuration payload');
+ await page.screenshot({path:'docs/screenshots/web-smb-current.png',fullPage:true});
+ await page.locator('#smb-toggle').click();await page.waitForFunction(()=>document.getElementById('smb-status').textContent==='已暂停');
+ await page.locator('#tab-settings').click();
+ await page.evaluate(()=>document.getElementById('transfer').classList.remove('hidden'));
+ if(!await page.locator('#transfer').isVisible())throw Error('Transfer progress hidden in settings');
+ await page.evaluate(()=>document.getElementById('transfer').classList.add('hidden'));
+ await page.locator('#brightness-low').click();await page.waitForFunction(()=>document.getElementById('backlight-status').textContent.includes('对比度 26/255'));
+ await page.locator('#brightness-high').click();await page.waitForFunction(()=>document.getElementById('backlight-status').textContent.includes('对比度 255/255'));
+ await page.locator('#rotation').selectOption('180');
+ await page.locator('#mirror-x').check();await page.locator('#invert').check();
+ await page.locator('#display-form button').click();
+ await page.waitForFunction(()=>document.getElementById('notice').textContent.length>0);
+ await page.waitForTimeout(100);
+ const applied=requests.find(r=>r.path==='/api/display');
+ if(!applied||applied.body.rotation!==180||!applied.body.mirror_x||!applied.body.invert)throw Error('Display settings not submitted');
+ await page.locator('#current-password').fill('12345678');
+ await page.locator('#new-password').fill('Reader!88');await page.locator('#confirm-password').fill('Mismatch88');
+ await page.locator('#password-form button').click();
+ await page.waitForFunction(()=>document.getElementById('notice').textContent.includes('不一致'));
+ if(requests.some(r=>r.path==='/api/password'))throw Error('Mismatch submitted');
+ await page.locator('#confirm-password').fill('Reader!88');await page.locator('#password-form button').click();
+ await page.locator('#login').waitFor({state:'visible'});
+ const password=requests.find(r=>r.path==='/api/password');
+ if(!password||password.body.current_password!=='12345678'||password.body.new_password!=='Reader!88')throw Error('Password change payload');
+ if(await page.locator('#new-password').inputValue())throw Error('Password retained after save');
+ await page.locator('#login-password').fill('Reader!88');await page.locator('#login-form button').click();
+ await page.locator('#app').waitFor({state:'visible'});
+ await page.locator('#tab-settings').click();
+ await page.screenshot({path:'docs/screenshots/web-settings-current.png',fullPage:true});
+ await page.setViewportSize({width:390,height:844});
+ if(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth))throw Error('Settings mobile overflow');
+ await page.screenshot({path:'docs/screenshots/web-settings-mobile-current.png',fullPage:true});
+ await page.setViewportSize({width:390,height:844});await page.locator('#tab-smb').click();
+ if(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth))throw Error('Mobile horizontal overflow');
+ await page.screenshot({path:'docs/screenshots/web-smb-mobile-current.png',fullPage:true});
+ if(errors.length)throw Error(errors.join('\n'));
+ console.log('PASS browser: directory pagination/nested selection, UNC editing, saved share config, tabs, SMB, brightness, display settings, password mismatch/save/relogin, desktop/mobile bounds');await browser.close();
+})().catch(async e=>{console.error(e);if(browser)await browser.close();process.exitCode=1;});

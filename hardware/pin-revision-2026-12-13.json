@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-13",
+  "base_netlist": "Netlist_PCB1_2026-10-22.enet",
+  "summary": "The colour TFT was replaced by a 1.3 inch 128x64 monochrome I2C OLED (SH1106, address 0x3C). No GPIO number changes: the old LCD_BL net on IO11 becomes SCL, the old LCD_MOSI net on IO21 becomes SDA. The backlight transistor network R14/Q1/R15 must be removed so IO11 is not loaded, the OLED module provides its own I2C pull-ups, and the unused TFT signals LCD_CS(9), LCD_DC(45), LCD_RST(3) and LCD_SCLK(48) stay unconnected.",
+  "gpio_changes": {},
+  "net_roles": {
+    "OLED_SCL": "LCD_BL",
+    "OLED_SDA": "LCD_MOSI"
+  },
+  "removed_components": ["R14", "Q1", "R15"],
+  "unused_nets": ["LCD_CS", "LCD_DC", "LCD_RST", "LCD_SCLK", "LCD_LED_A"]
+}
