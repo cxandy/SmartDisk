@@ -29,15 +29,14 @@ jobs:
 
       - name: Checksums
         run: |
-          cd build
-          sha256sum wireless_tf_reader.bin smartdisk-single.bin | tee SHA256SUMS.txt
+          sha256sum build/wireless_tf_reader.bin build/smartdisk-single.bin | sed 's|build/||' | tee SHA256SUMS.txt
           {
             echo "## Firmware"
             echo ""
             echo "| File | SHA256 | Size |"
             echo "|---|---|---:|"
-            for f in smartdisk-single.bin wireless_tf_reader.bin; do
-              echo "| $f | \`$(sha256sum "$f" | cut -d' ' -f1)\` | $(stat -c%s "$f") |"
+            for f in build/smartdisk-single.bin build/wireless_tf_reader.bin; do
+              echo "| $(basename "$f") | \`$(sha256sum "$f" | cut -d' ' -f1)\` | $(stat -c%s "$f") |"
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -51,6 +50,6 @@ jobs:
             build/bootloader/bootloader.bin
             build/partition_table/partition-table.bin
             build/ota_data_initial.bin
-            build/SHA256SUMS.txt
             build/flasher_args.json
+            SHA256SUMS.txt
           if-no-files-found: error
