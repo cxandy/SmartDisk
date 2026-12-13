@@ -311,10 +311,36 @@ static esp_err_t status_handler(httpd_req_t *req)
     cJSON_AddBoolToObject(object, "sta_connected", status.network.sta_connected);
     cJSON_AddNumberToObject(object, "ap_clients", status.network.ap_clients);
     cJSON_AddNumberToObject(object, "rssi_dbm", status.network.rssi_dbm);
+    cJSON_AddNumberToObject(object, "wifi_test", status.network.wifi_test);
+    /* A finished test result is shown by the page once, then cleared. */
+    if (status.network.wifi_test > 1) network_clear_wifi_test();
     cJSON_AddNumberToObject(object, "usb_read_bps", status.usb_read_bps);
     cJSON_AddNumberToObject(object, "usb_write_bps", status.usb_write_bps);
     cJSON_AddNumberToObject(object, "wifi_rx_bps", status.wifi_rx_bps);
     cJSON_AddNumberToObject(object, "wifi_tx_bps", status.wifi_tx_bps);
+    return json_response(req, object);
+}
+
+static esp_err_t wifi_scan_handler(httpd_req_t *req)
+{
+    wifi_scan_item_t networks[20];
+    size_t count = 0;
+    esp_err_t result = network_scan(networks, sizeof(networks) / sizeof(networks[0]), &count);
+    if (result == ESP_ERR_INVALID_STATE)
+        return failure(req, "409 Conflict", "请先切换到无线模式后再扫描 Wi-Fi");
+    if (result != ESP_OK)
+        return failure(req, "503 Service Unavailable", "扫描失败，请稍后再试");
+    cJSON *object = cJSON_CreateObject();
+    cJSON_AddBoolToObject(object, "ok", true);
+    cJSON *array = cJSON_AddArrayToObject(object, "networks");
+    for (size_t i = 0; i < count; ++i) {
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "ssid", networks[i].ssid);
+        cJSON_AddNumberToObject(item, "rssi", networks[i].rssi);
+        cJSON_AddNumberToObject(item, "channel", networks[i].channel);
+        cJSON_AddBoolToObject(item, "secure", networks[i].secure);
+        cJSON_AddItemToArray(array, item);
+    }
     return json_response(req, object);
 }
 
@@ -856,6 +882,7 @@ static esp_err_t api_handler(httpd_req_t *req)
             return json_response(req, object);
         }
         if (route_is(req, "/api/status")) return status_handler(req);
+        if (route_is(req, "/api/wifi/scan")) return wifi_scan_handler(req);
         if (route_is(req, "/api/config")) return config_handler(req);
         if (route_is(req, "/api/files")) return queue_request(req, files_handler);
         if (route_is(req, "/api/download")) return queue_request(req, download_handler);
@@ -940,8 +967,24 @@ static esp_err_t api_handler(httpd_req_t *req)
             const char *ssid = json_string(body, "ssid"), *password = json_string(body, "password");
             if (!ssid || !password || !ssid[0] || strlen(ssid) > 32 || strlen(password) > 63 || (password[0] && strlen(password) < 8))
                 result = failure(req, "400 Bad Request", "SSID 最多 32 字节，WPA 密码为 8–63 字节；开放网络密码留空");
-            else if (settings_set_wifi(ssid, password) != ESP_OK) result = failure(req, "500 Internal Server Error", "保存失败");
-            else { result = ok(req, "已保存，即将连接路由器；30 秒失败后回退热点"); network_reconfigure(); }
+            else {
+                char ip[16] = {0};
+                esp_err_t tested = network_test_wifi(ssid, password, ip, sizeof(ip), 20000);
+                if (tested == ESP_OK) {
+                    if (settings_set_wifi(ssid, password) != ESP_OK) {
+                        result = failure(req, "500 Internal Server Error", "试连成功，但 Wi-Fi 配置保存失败");
+                    } else {
+                        char message[192];
+                        snprintf(message, sizeof(message), "试连成功（IP %s），已保存；设备将使用新网络，热点会关闭", ip);
+                        result = ok(req, message);
+                        network_reconfigure();
+                    }
+                } else if (tested == ESP_ERR_INVALID_STATE) {
+                    result = failure(req, "409 Conflict", "请先切换到无线模式后再配置 Wi-Fi");
+                } else {
+                    result = failure(req, "400 Bad Request", "试连失败：密码错误、信号弱或路由器不在范围；未保存，已恢复原网络");
+                }
+            }
         } else if (route_is(req, "/api/wifi/reset")) {
             result = ok(req, "正在清除路由器配置");
             app_reset_network();
@@ -974,6 +1017,23 @@ static esp_err_t index_handler(httpd_req_t *req)
     return httpd_resp_send(req, (const char *)index_html_start, length);
 }
 
+/* Captive portal probes (Android/iOS/Windows). Redirect to the device UI so
+ * phones opening a Wi-Fi network automatically show the management page.
+ * Only active while the device AP is up; STA-only clients use the real IP. */
+static esp_err_t captive_handler(httpd_req_t *req)
+{
+    network_status_t net = {0};
+    network_get_status(&net);
+    if (!net.ap_active) return failure(req, "404 Not Found", "Not found");
+    char location[48];
+    snprintf(location, sizeof(location), "http://%s/", net.ap_ip[0] ? net.ap_ip : "192.168.4.1");
+    response_headers(req);
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", location);
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    return httpd_resp_send(req, "SmartDisk", HTTPD_RESP_USE_STRLEN);
+}
+
 esp_err_t web_init(void)
 {
     if (!work_queue) work_queue = xQueueCreate(1, sizeof(work_t));
@@ -998,7 +1058,7 @@ esp_err_t web_start(void)
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 8192;
     config.max_open_sockets = 7;
-    config.max_uri_handlers = 5;
+    config.max_uri_handlers = 12;
     config.max_resp_headers = 8;
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 10;
@@ -1011,6 +1071,12 @@ esp_err_t web_start(void)
         {.uri = "/api/*", .method = HTTP_GET, .handler = api_handler},
         {.uri = "/api/*", .method = HTTP_POST, .handler = api_handler},
         {.uri = "/api/*", .method = HTTP_PUT, .handler = api_handler},
+        {.uri = "/generate_204", .method = HTTP_GET, .handler = captive_handler},
+        {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = captive_handler},
+        {.uri = "/connecttest.txt", .method = HTTP_GET, .handler = captive_handler},
+        {.uri = "/ncsi.txt", .method = HTTP_GET, .handler = captive_handler},
+        {.uri = "/redirect", .method = HTTP_GET, .handler = captive_handler},
+        {.uri = "/*", .method = HTTP_GET, .handler = captive_handler},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {
         result = httpd_register_uri_handler(server, &routes[i]);

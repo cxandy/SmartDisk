@@ -1,6 +1,6 @@
 ﻿# SmartDisk
 
-ESP32-S3 无线 TF 读卡器固件（v1.9.0）。支持 USB MSC 读卡、Wi-Fi 网页管理、SMB 共享，以及 128×64 SH1106 I2C OLED 状态显示。
+ESP32-S3 无线 TF 读卡器固件（v1.10.0）。支持 USB MSC 读卡、Wi-Fi 网页管理、SMB 共享，以及 128×64 SH1106 I2C OLED 状态显示。热点模式支持强制门户（连上热点自动打开管理页），连接路由器后屏幕显示可扫描的网页二维码；网页支持 Wi-Fi 扫描和“试连成功才保存”。
 
 ## 固件下载
 
@@ -21,6 +21,8 @@ GitHub Actions 会自动构建单文件固件：
 | USB | D-=19, D+=20 |
 
 详细接线与改版记录见 `hardware/` 和 `docs/hardware-audit.md`。
+
+用户说明书见 [`docs/user-manual-zh.md`](docs/user-manual-zh.md)。
 
 ## 本地构建
 
@@ -50,11 +52,12 @@ python -m esptool --chip esp32s3 merge_bin -o build/smartdisk-single.bin \
 | [TinyUSB](https://github.com/hathach/tinyusb) | USB 设备栈 | MIT |
 | [espressif/esp_tinyusb](https://components.espressif.com/components/espressif/esp_tinyusb) | TinyUSB 的 ESP-IDF 集成（含本地修改） | MIT |
 | [LVGL](https://github.com/lvgl/lvgl) | OLED 界面绘制 | MIT |
+| [QR Code generator](https://github.com/nayuki/QR-Code-generator) | STA 模式屏幕二维码 | MIT |
 | [libsmb2](https://github.com/sahlberg/libsmb2) | SMB2/3 服务端支持（含本地移植） | LGPL-2.1 / GPL / BSD 等（见 `vendor/libsmb2/COPYING`） |
 | [FatFs](http://elm-chan.org/fsw/ff/) | FAT/exFAT 文件系统（ESP-IDF 组件） | FatFs license |
 | [Noto Sans CJK SC](https://github.com/notofonts/noto-cjk) | OLED 字体子集来源 | SIL OFL 1.1 |
 
-第三方组件许可证与本地修改说明见 `THIRD_PARTY_NOTICES.md`、`vendor/libsmb2/`、`components/*/LICENSE*`、`assets/fonts/LICENSE.txt`。
+第三方组件许可证与本地修改说明见 `SOURCE-NOTICE.md`、`vendor/libsmb2/`、`components/*/LICENSE*`、`assets/fonts/LICENSE.txt`。
 
 ## 版权
 

@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#define READER_VERSION "1.9.0"
+#define READER_VERSION "1.10.0"
 #define READER_PROJECT "wireless_tf_reader"
 #define READER_MOUNT "/sdcard"
 #define READER_PATH_MAX 512
@@ -40,8 +40,16 @@ typedef struct {
     bool enabled, ap_active, sta_connected;
     unsigned ap_clients;
     int rssi_dbm;
+    /* 0 idle, 1 testing, 2 last test succeeded, 3 last test failed. */
+    uint8_t wifi_test;
     char ssid[33], ip[16], ap_ssid[33], ap_ip[16];
 } network_status_t;
+typedef struct {
+    char ssid[33];
+    int8_t rssi;
+    uint8_t channel;
+    bool secure;
+} wifi_scan_item_t;
 typedef struct {
     storage_status_t storage;
     network_status_t network;
@@ -95,6 +103,17 @@ esp_err_t network_init(void);
 esp_err_t network_set_enabled(bool enabled);
 void network_get_status(network_status_t *out);
 void network_reconfigure(void);
+/* Scan for nearby 2.4 GHz networks (strongest first, one entry per SSID). */
+esp_err_t network_scan(wifi_scan_item_t *out, size_t max, size_t *count);
+/* Try new credentials before they are saved. On success the station is left
+ * connected to the new network; the caller must then persist the settings and
+ * call network_reconfigure(). On failure the previous network is restored. */
+esp_err_t network_test_wifi(const char *ssid, const char *password,
+                            char *ip, size_t ip_size, uint32_t timeout_ms);
+/* Reset the last test result after the web UI has reported it once. */
+void network_clear_wifi_test(void);
+esp_err_t dns_portal_start(void);
+void dns_portal_stop(void);
 esp_err_t web_init(void);
 esp_err_t web_start(void);
 void web_stop(void);

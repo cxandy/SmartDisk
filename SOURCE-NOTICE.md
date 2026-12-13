@@ -26,6 +26,9 @@ Component licenses retained from the upstream package:
 - `components/fatfs/ESP-IDF-LICENSE` — Apache-2.0
 - `vendor/libsmb2/COPYING` — LGPL-2.1+ for the library
 - `assets/fonts/` — OFL notices retained
+- `main/qrcodegen.c`, `main/qrcodegen.h` — MIT, Project Nayuki
+  (https://www.nayuki.io/page/qr-code-generator-library); vendored unchanged
+  except for line-ending normalization.
 
 Local changes should be recorded in this file or in a `CHANGELOG` before
 release.
@@ -72,6 +75,27 @@ release.
   It only inspects the built image; it does not prove host enumeration.
 - Build verified with ESP-IDF 5.5.1 (upstream pins 5.5.5) for `esp32s3`;
   **not** flashed or host-tested yet.
+
+## Local changes (2026-12-13, Smart Disk v1.10.0)
+
+- `main/display.c`, `main/dashboard.c`, `main/buttons.c`: 128×64 SH1106 I2C OLED
+  on SCL=11/SDA=21 with an 8-page row UI; buttons LEFT=42, CENTER=40,
+  RIGHT=39 (OLED/button pin revision in `hardware/`).
+- `main/dns_portal.c` (new), `main/network.c`: captive-portal DNS on UDP/53
+  while the device hotspot is up; only A queries are answered, with the AP
+  address. Started/stopped with the AP, so router (STA) mode is untouched.
+- `main/web.c`: captive-portal probe routes (`/generate_204`,
+  `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt`, `/redirect`, and a
+  GET wildcard) that redirect to the device page only while the AP is active.
+- `main/network.c`, `main/web.c`: `GET /api/wifi/scan` lists nearby 2.4 GHz
+  networks; `POST /api/wifi` test-connects for up to 20 s in APSTA mode and
+  only saves on success, otherwise restoring the previous configuration.
+- `main/dashboard.c`, `main/qrcodegen.c/h` (new): the OLED network page shows
+  a scannable QR code for `http://<device-ip>/` when the station is connected.
+- `main/reader.h`: version 1.10.0; network status carries the last test result.
+- `web/index.html`, `tests/test_web_ui.cjs`: Wi-Fi scan list and test-connect
+  UX with the result shown once after reconnecting.
+- `docs/user-manual-zh.md`: usage-first Chinese manual updated for the above.
 
 These changes remain subject to the license clarification above. No release
 artifacts should be published until it is resolved.

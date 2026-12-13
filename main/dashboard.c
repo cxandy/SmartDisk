@@ -1,6 +1,7 @@
 #include "dashboard.h"
 #include "lvgl.h"
 #include "ui_navigation.h"
+#include "qrcodegen.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,8 +17,12 @@ LV_FONT_DECLARE(reader_font_10);
 
 static int last_page = -1, last_width, last_height, last_group, last_focus;
 static bool last_confirming, last_test;
-static lv_obj_t *title, *counter, *footer, *confirm_text, *confirm_hint;
+static lv_obj_t *title, *counter, *footer, *confirm_text, *confirm_hint, *divider;
 static lv_obj_t *row_box[ROWS], *row_name[ROWS], *row_value[ROWS];
+static lv_obj_t *qr_img, *qr_label;
+static lv_image_dsc_t qr_dsc;
+static uint16_t qr_pixels[64 * 64];
+static char last_qr_url[64];
 static bool portrait;
 
 static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h,
@@ -61,6 +66,42 @@ static int row_pitch(int h) {
   return pitch;
 }
 static int row_y(int i, int h) { return 14 + i * row_pitch(h); }
+
+static bool qr_make(const char *url, int max_pixels)
+{
+  if (!url || !url[0] || max_pixels < 21) return false;
+  uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(4)];
+  uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(4)];
+  if (!qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_LOW, 2, 4,
+                            qrcodegen_Mask_AUTO, true))
+    return false;
+  int size = qrcodegen_getSize(qr);
+  int quiet = 2;
+  int scale = max_pixels / (size + quiet * 2);
+  if (scale < 1) {
+    quiet = 1;
+    scale = max_pixels / (size + quiet * 2);
+  }
+  if (scale < 1) return false;
+  int total = (size + quiet * 2) * scale;
+  /* Standard polarity: the quiet zone and light modules are lit pixels. */
+  for (int i = 0; i < total * total; ++i) qr_pixels[i] = 0xFFFF;
+  for (int y = 0; y < size; ++y)
+    for (int x = 0; x < size; ++x)
+      if (qrcodegen_getModule(qr, x, y))
+        for (int dy = 0; dy < scale; ++dy)
+          for (int dx = 0; dx < scale; ++dx)
+            qr_pixels[((quiet + y) * scale + dy) * total +
+                      (quiet + x) * scale + dx] = 0x0000;
+  qr_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+  qr_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+  qr_dsc.header.w = total;
+  qr_dsc.header.h = total;
+  qr_dsc.header.stride = total * 2;
+  qr_dsc.data_size = (uint32_t)(total * total * 2);
+  qr_dsc.data = (const uint8_t *)qr_pixels;
+  return true;
+}
 
 static void build(bool test, int w, int h, bool confirming) {
   portrait = w < h;
@@ -106,7 +147,7 @@ static void build(bool test, int w, int h, bool confirming) {
   title = label(root, 3, 0, w - 42, INK);
   counter = label(root, w - 38, 0, 35, INK);
   right(counter);
-  box(root, 0, 12, w, 1, INK);
+  divider = box(root, 0, 12, w, 1, INK);
   for (int i = 0; i < ROWS; i++) {
     int y = row_y(i, h);
     row_box[i] = box(root, 1, y, w - 2, row_h, INK);
@@ -117,6 +158,14 @@ static void build(bool test, int w, int h, bool confirming) {
   }
   footer = label(root, 3, h - 12, w - 6, INK);
   center(footer);
+
+  qr_img = lv_image_create(root);
+  lv_obj_remove_style_all(qr_img);
+  lv_obj_add_flag(qr_img, LV_OBJ_FLAG_HIDDEN);
+  qr_label = label(root, 0, 0, w - 6, INK);
+  lv_obj_add_flag(qr_label, LV_OBJ_FLAG_HIDDEN);
+  last_qr_url[0] = 0;
+
   if (confirming) {
     box(root, 0, 13, w, h - 26, INK);
     confirm_text = label(root, 2, h / 2 - 14, w - 4, BG);
@@ -278,6 +327,39 @@ static bool row_content(int page, int row, const reader_status_t *s,
   return true;
 }
 
+/* A full IPv4 address is wider than the column beside the QR code. Split at
+ * the dot that balances the two lines, using the 6 px digit / 3 px dot
+ * metrics of the UI font. Single-line addresses stay unsplit. */
+static bool split_ip(const char *ip, int width, char *first, size_t first_size,
+                     char *second, size_t second_size)
+{
+  first[0] = second[0] = 0;
+  if (!ip) return false;
+  int total = 0;
+  for (const char *p = ip; *p; ++p) total += *p == '.' ? 3 : 6;
+  if (total <= width) {
+    strlcpy(first, ip, first_size);
+    return false;
+  }
+  int best = -1, best_width = 1 << 20;
+  for (int i = 1; ip[i]; ++i) {
+    if (ip[i] != '.') continue;
+    int left = 0;
+    for (int j = 0; j <= i; ++j) left += ip[j] == '.' ? 3 : 6;
+    int right = total - left;
+    int widest = left > right ? left : right;
+    if (widest < best_width) {
+      best_width = widest;
+      best = i + 1;
+    }
+  }
+  if (best < 0 || best_width > width) return false;
+  memcpy(first, ip, (size_t)best);
+  first[best] = 0;
+  strlcpy(second, ip + best, second_size);
+  return true;
+}
+
 void dashboard_update(const reader_status_t *s,
                       const reader_settings_t *settings,
                       const display_config_t *c, bool test, int page,
@@ -333,6 +415,67 @@ void dashboard_update(const reader_status_t *s,
     set(row_value[i], value);
   }
 
+  /* On the STA network page replace the text rows with a QR code for the
+   * device URL: scan it with a phone camera to open the web UI directly. */
+  bool qr_ok = false;
+  if (page == UI_PAGE_NETWORK && !confirming && s->network.sta_connected &&
+      s->network.ip[0]) {
+    char url[40];
+    snprintf(url, sizeof(url), "http://%s/", s->network.ip);
+    bool made = last_qr_url[0] != 0;
+    if (strcmp(last_qr_url, url)) {
+      made = qr_make(url, 58);
+      if (made) {
+        lv_image_set_src(qr_img, &qr_dsc);
+        strlcpy(last_qr_url, url, sizeof(last_qr_url));
+      } else last_qr_url[0] = 0;
+    }
+    qr_ok = made && !strcmp(last_qr_url, url) && qr_dsc.header.w > 0;
+  }
+  if (qr_ok) {
+    for (int i = 0; i < ROWS; i++) {
+      lv_obj_add_flag(row_name[i], LV_OBJ_FLAG_HIDDEN);
+      lv_obj_add_flag(row_value[i], LV_OBJ_FLAG_HIDDEN);
+      lv_obj_add_flag(row_box[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    int size = (int)qr_dsc.header.w;
+    lv_obj_set_height(qr_label, LV_SIZE_CONTENT);
+    char first[24], second[24], text[96];
+    bool split = split_ip(s->network.ip, portrait ? 54 : 60, first,
+                          sizeof(first), second, sizeof(second));
+    if (portrait) {
+      lv_obj_set_pos(qr_img, (width - size) / 2, 14);
+      lv_obj_set_width(qr_label, width - 6);
+      lv_obj_set_pos(qr_label, 3, 16 + size);
+      if (split) snprintf(text, sizeof(text), "%s\n%s\n扫码打开", first, second);
+      else snprintf(text, sizeof(text), "%s\n扫码打开", s->network.ip);
+      lv_label_set_text(qr_label, text);
+      center(qr_label);
+    } else {
+      /* The 64 px column right of the code fits a split IPv4 address. */
+      lv_obj_add_flag(title, LV_OBJ_FLAG_HIDDEN);
+      lv_obj_add_flag(counter, LV_OBJ_FLAG_HIDDEN);
+      lv_obj_add_flag(footer, LV_OBJ_FLAG_HIDDEN);
+      lv_obj_add_flag(divider, LV_OBJ_FLAG_HIDDEN);
+      lv_obj_set_pos(qr_img, 1, 3);
+      lv_obj_set_pos(qr_label, size + 4, 2);
+      lv_obj_set_width(qr_label, width - size - 6);
+      if (split) snprintf(text, sizeof(text), "扫码\n%s\n%s\n打开网页", first, second);
+      else snprintf(text, sizeof(text), "扫码\n%s\n打开网页", s->network.ip);
+      lv_label_set_text(qr_label, text);
+      lv_obj_set_style_text_align(qr_label, LV_TEXT_ALIGN_LEFT, 0);
+    }
+    lv_obj_remove_flag(qr_img, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(qr_label, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(qr_img, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(qr_label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(title, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(counter, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(footer, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(divider, LV_OBJ_FLAG_HIDDEN);
+  }
+
   /* Footer: one short line; live status overrides the navigation hint. */
   char hint[48];
   const char *text;
@@ -350,10 +493,14 @@ void dashboard_update(const reader_status_t *s,
   else if (page == UI_PAGE_HOME || page == UI_PAGE_MODE)
     text = portrait ? "中键切换" : "左右翻页 中键切换";
   else if (page == UI_PAGE_NETWORK) {
-    if (s->network.sta_connected)
-      snprintf(hint, sizeof(hint), portrait ? "%ddBm" : "信号 %ddBm",
-               s->network.rssi_dbm);
-    else if (s->network.ap_active)
+    if (s->network.sta_connected) {
+      if (portrait)
+        snprintf(hint, sizeof(hint), "信号 %ddBm", s->network.rssi_dbm);
+      else if (s->network.ip[0])
+        snprintf(hint, sizeof(hint), "%s", s->network.ip);
+      else
+        snprintf(hint, sizeof(hint), "路由器已连接");
+    } else if (s->network.ap_active)
       snprintf(hint, sizeof(hint), portrait ? "%u台" : "%u台在线",
                s->network.ap_clients);
     else
