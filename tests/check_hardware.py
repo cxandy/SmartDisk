@@ -62,7 +62,7 @@ def main():
          {"LCD_RST": {"from": 46, "to": 3},
           "MODE_KEY": {"from": 3, "to": 18}}),
         ("pin-revision-2026-12-12.json",
-         {"SD_CLK": {"from": 13, "to": 43},
+         {"SD_CLK": {"from": 13, "to": 44},
           "SD_CMD": {"from": 12, "to": 38},
           "SD_D0": {"from": 14, "to": 12},
           "SD_D1": {"from": 21, "to": 13},
@@ -71,6 +71,10 @@ def main():
           "LCD_MOSI": {"from": 47, "to": 21},
           "LCD_BL": {"from": 38, "to": 11}}),
         ("pin-revision-2026-12-13.json", {}),
+        ("pin-revision-2026-12-13-buttons.json",
+         {"MODE_KEY": {"from": 18, "to": 42},
+          "SW1": {"from": 5, "to": 39},
+          "BOOT0": {"from": 0, "to": 40}}),
     ]
     for name, changes in revisions:
         revision = json.loads((HW / name).read_text(encoding="utf-8"))
@@ -97,8 +101,10 @@ def main():
         assert net not in oled["unused_nets"], f"Firmware still drives removed TFT net {net}"
     pins = [macros["PIN_" + macro] for macro in expected]
     assert len(pins) == len(set(pins)), "Firmware GPIO assignments overlap"
-    assert macros["PIN_BUTTON_LEFT"] == 18
-    assert 46 not in pins and 3 not in pins and macros["PIN_BUTTON_CENTER"] == 0
+    assert macros["PIN_BUTTON_LEFT"] == 42
+    assert macros["PIN_BUTTON_RIGHT"] == 39
+    assert macros["PIN_BUTTON_CENTER"] == 40
+    assert 46 not in pins and 3 not in pins
     assert not any(name.startswith("PIN_LCD_") for name in macros), "TFT pin macros left in board.h"
     assert sch["LCD1"]["props"]["Manufacturer Part"] == "N096-1608TBBIG11-H13"
     assert sch["U1"]["props"]["Manufacturer Part"] == "ESP32-S3-WROOM-1-N8R8"

@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-13",
+  "base_netlist": "Netlist_PCB1_2026-10-22.enet",
+  "summary": "Buttons remapped by user: left=GPIO42, right=GPIO39, center=GPIO40.",
+  "gpio_changes": {
+    "MODE_KEY": {"from": 18, "to": 42},
+    "SW1": {"from": 5, "to": 39},
+    "BOOT0": {"from": 0, "to": 40}
+  }
+}

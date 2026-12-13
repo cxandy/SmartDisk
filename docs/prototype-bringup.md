@@ -15,10 +15,10 @@ idf.py build
 idf.py -p COMx flash
 ```
 
-- UART0：只用于烧录（IO43/44，115200）。2026-12-12 起 IO43 复用为 SD CLK，应用控制台和 bootloader 日志都已关闭（`CONFIG_ESP_CONSOLE_NONE`、`CONFIG_BOOTLOADER_LOG_LEVEL_NONE`），运行期日志改从网页 `/api/logs` 读取；复位瞬间 ROM 仍会输出一小段 banner。CDC 已关闭。
+- UART0：只用于烧录（IO43/44，115200）。2026-12-12 起 IO44 复用为 SD CLK，应用控制台和 bootloader 日志都已关闭（`CONFIG_ESP_CONSOLE_NONE`、`CONFIG_BOOTLOADER_LOG_LEVEL_NONE`），运行期日志改从网页 `/api/logs` 读取；复位瞬间 ROM 仍会输出一小段 banner。CDC 已关闭。
 - 烧录前确认 `sdkconfig` 的 Flash 容量与模组一致。当前配置是 16 MiB；BOM 写的是 `N8R8`（8 MiB），量产前必须二选一，见 `hardware-audit.md`。
 - 分区表结束于 8 MiB，两个 OTA 槽各 3.875 MiB；当前应用镜像约 1.44 MiB，单文件整片镜像约 1.56 MiB。
-- 首次烧录时 GPIO0（中键）在复位期间保持低电平可进入 ROM 下载；GPIO46 必须为低或不接。
+- 首次烧录时按住 BOOT 进入 ROM 下载；GPIO46 必须为低或不接。当前按键为左=42、右=39、中=40。
 
 ## 2. USB 复合设备
 

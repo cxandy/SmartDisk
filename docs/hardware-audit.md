@@ -17,10 +17,10 @@
 | 功能 | GPIO |
 |---|---|
 | USB D− / D+ | 19 / 20 |
-| SD CLK / CMD | 43 / 38 |
+| SD CLK / CMD | 44 / 38 |
 | SD D0 / D1 / D2 / D3 | 12 / 13 / 14 / 47 |
 | OLED SCL / SDA | 11 / 21 |
-| MODE（左键 SW3） / SW1（右键） / BOOT（中键 SW2） | 18 / 5 / 0，低有效 |
+| 左键 / 右键 / 中键 | 42 / 39 / 40，低有效 |
 
 2026-10-29 修订：
 
@@ -28,11 +28,11 @@
 - `MODE_KEY` 从 GPIO3 移到 GPIO18，包含 SW3、R16、C12 的整个网络一起移动。
 - GPIO46 在复位时必须保持低电平或不连接，旧的外部上拉不能再接；否则影响 ROM 下载。
 - GPIO3 仍是 JTAG 源 strap，保留 10k 上拉，不需要改 eFuse。
-- GPIO0 仍是 BOOT / 中键；上电时按住可进入 ROM 下载。
+- 2026-12-13 起按键改为左=42、右=39、中=40；GPIO0 不再作为中键。
 
 2026-12-12 修订（TF 卡新引脚表与 LCD 避让）：
 
-- TF 卡改为 CLK=43、CMD=38、D0=12、D1=13、D2=14、D3=47，仍是 4-bit SDMMC、20 MHz。
+- TF 卡改为 CLK=44、CMD=38、D0=12、D1=13、D2=14、D3=47，仍是 4-bit SDMMC、20 MHz。
 - 新表把 IO38、IO47 分给了 SD，而它们原本是背光和 LCD MOSI；同日把 LCD MOSI 从 GPIO47 移到 GPIO21，背光网络 R14/Q1/R15 从 GPIO38 移到 GPIO11。
 - IO43 同时是 UART0 TXD：应用控制台必须关闭（`CONFIG_ESP_CONSOLE_NONE`），bootloader 日志也关闭（`CONFIG_BOOTLOADER_LOG_LEVEL_NONE`），否则 UART 输出会和 SD 时钟抢同一脚。复位时 ROM 仍会在 IO43 打一小段 banner，发生在卡初始化之前；运行期日志改从网页 `/api/logs` 读取。
 - IO21、IO10、IO11 上的旧 SD 上拉要先拆除再复用；CMD/DAT 使用驱动内部上拉，建议保留外部上拉。
@@ -50,7 +50,7 @@
 
 SW1 接 GPIO5 并有 1 µF 对地电容，未接 EN；软件启用内部上拉、开机稳定等待和 80 ms 消抖。EN 只有 10k 上拉。
 
-TF 座 CD 引脚未连接；UART0 的 IO43 已复用为 SD CLK、应用控制台关闭，IO44 没有连接器；没有 VBUS 检测 GPIO。固件不能通过不存在的信号推断卡插拔或电源类型。GPIO35/36/37 留给 N8R8 内部 PSRAM。
+TF 座 CD 引脚未连接；UART0 RXD IO44 已复用为 SD CLK、应用控制台关闭，IO44 没有连接器；没有 VBUS 检测 GPIO。固件不能通过不存在的信号推断卡插拔或电源类型。GPIO35/36/37 留给 N8R8 内部 PSRAM。
 
 USB 总线供电经 PTC 和 BL8072CLTR33 LDO 到 3V3；实际电流、稳压余量、温升和 USB 挂起电流仍需实测。配置描述符声明 500 mA 并不等于硬件已通过 USB 电源一致性测试。
 

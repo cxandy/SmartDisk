@@ -6,7 +6,7 @@
   "gpio_changes": {
     "SD_CLK": {
       "from": 13,
-      "to": 43
+      "to": 44
     },
     "SD_CMD": {
       "from": 12,
@@ -38,9 +38,9 @@
     }
   },
   "constraints": [
-    "Rewire the TF socket to CLK=43, CMD=38, D0=12, D1=13, D2=14, D3=47; keep 4-bit SDMMC.",
+    "Rewire the TF socket to CLK=44, CMD=38, D0=12, D1=13, D2=14, D3=47; keep 4-bit SDMMC.",
     "Move the complete LCD MOSI network from GPIO47 to GPIO21, and the backlight network R14/Q1/R15 from GPIO38 to GPIO11.",
-    "GPIO43 is UART0 TXD: the application console must stay disabled (CONFIG_ESP_CONSOLE_NONE) and bootloader logging off, or UART output and the SD clock share one pin. The ROM banner still pulses IO43 at reset before the card is initialised.",
+    "GPIO44 is UART0 RXD and is now used as SD_CLK: the application console must stay disabled (CONFIG_ESP_CONSOLE_NONE) and bootloader logging off, or UART and the SD clock share one pin.",
     "Remove the old SD pull-ups from GPIO21, GPIO10 and GPIO11 before those nets are reused; the driver enables internal pull-ups on CMD and DAT.",
     "GPIO46 must remain low or unconnected at reset for ROM download; never leave the old external pull-up attached.",
     "GPIO3 remains a JTAG-source strap with its 10k pull-up; GPIO0 remains the BOOT / centre key."

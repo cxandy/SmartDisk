@@ -15,9 +15,9 @@ GitHub Actions 会自动构建单文件固件：
 
 | 功能 | GPIO |
 | --- | --- |
-| TF SDMMC | CLK=43, CMD=38, D0=12, D1=13, D2=14, D3=47 |
+| TF SDMMC | CLK=44, CMD=38, D0=12, D1=13, D2=14, D3=47 |
 | OLED I2C (SH1106 0x3C) | SCL=11, SDA=21 |
-| 按键 | 左=18, 中=0(BOOT), 右=5 |
+| 按键 | 左=42, 中=40, 右=39 |
 | USB | D-=19, D+=20 |
 
 详细接线与改版记录见 `hardware/` 和 `docs/hardware-audit.md`。
